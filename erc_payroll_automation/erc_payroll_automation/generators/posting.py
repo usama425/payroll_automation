@@ -830,6 +830,10 @@ def reconcile_payroll_entry(run_name, user=None):
             # 1. clear posting-owned lines so the slip recomputes to a clean base
             _clear_managed_addsal(s.employee, period_start, period_end)
             slip = frappe.get_doc("Salary Slip", s.name)
+            # The cancelled lines are still rows on the draft slip; Frappe checks
+            # links before validate, so saving would fail with "Cannot link
+            # cancelled document" and leave the slip unsubmittable.
+            drop_cancelled_addsal_rows(slip)
             slip.save(ignore_permissions=True)            # recompute base Net
             base_net = flt(slip.net_pay)
             # Advance/loan repayments must SURVIVE reconciliation: target the
@@ -905,6 +909,26 @@ def _sheet_net_by_emp(run):
         net = row[net_col] if net_col < len(row) else None
         out[str(eid).strip()] = flt(net)
     return out
+
+
+def drop_cancelled_addsal_rows(slip):
+    """Remove earnings/deductions rows of a draft Salary Slip that point to a
+    cancelled Additional Salary. Returns the removed Additional Salary names."""
+    rows = [r for r in (slip.get("earnings") or []) + (slip.get("deductions") or [])
+            if r.get("additional_salary")]
+    if not rows:
+        return []
+    cancelled = set(frappe.get_all(
+        "Additional Salary",
+        filters={"name": ["in", list({r.additional_salary for r in rows})],
+                 "docstatus": 2},
+        pluck="name"))
+    if not cancelled:
+        return []
+    for table in ("earnings", "deductions"):
+        slip.set(table, [r for r in slip.get(table)
+                         if r.get("additional_salary") not in cancelled])
+    return sorted(cancelled)
 
 
 def _clear_managed_addsal(emp_id, period_start, period_end):
